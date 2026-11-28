@@ -12,7 +12,7 @@ use std::{
 };
 
 use anyhow::{Context, anyhow};
-use chrono::DateTime;
+use chrono::{DateTime, NaiveDateTime};
 use serde_json::Value;
 use ureq::{Agent, config::Config as HttpConfig};
 
@@ -23,6 +23,9 @@ use crate::{
     pacing::{Turn, millis},
     session::{self, Token},
 };
+
+#[cfg(test)]
+mod tests;
 
 /// The media type of the tree routes, with the FamilySearch extensions.
 const MEDIA_TYPE: &str = "application/x-fs-v1+json";
@@ -546,17 +549,20 @@ fn number(header: Option<&str>) -> Option<u64> {
     header?.trim().parse().ok()
 }
 
-/// The pause a `Retry-After` asks for, in seconds or until an HTTP date. A
-/// date already past asks for none.
+/// The pause a `Retry-After` asks for, in seconds or until an HTTP date in
+/// any of its three formats, all in UTC. A date already past asks for none.
 #[must_use = "the pause is only useful to hold the requests with it"]
 fn retry_after(value: &str, now_ms: u64) -> Option<Duration> {
     if let Some(seconds) = number(Some(value)) {
         return Some(Duration::from_secs(seconds));
     }
-    let until_ms = DateTime::parse_from_rfc2822(value.trim())
-        .ok()?
-        .timestamp_millis();
-    Some(Duration::from_millis(
-        u64::try_from(until_ms).ok()?.saturating_sub(now_ms),
-    ))
+    let value = value.trim();
+    // The preferred format, then the obsolete ones of RFC 850 and asctime.
+    let until = DateTime::parse_from_rfc2822(value)
+        .map(|date| date.naive_utc())
+        .or_else(|_| NaiveDateTime::parse_from_str(value, "%A, %d-%b-%y %H:%M:%S GMT"))
+        .or_else(|_| NaiveDateTime::parse_from_str(value, "%a %b %e %H:%M:%S %Y"))
+        .ok()?;
+    let until_ms = u64::try_from(until.and_utc().timestamp_millis()).ok()?;
+    Some(Duration::from_millis(until_ms.saturating_sub(now_ms)))
 }
