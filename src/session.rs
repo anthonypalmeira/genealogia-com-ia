@@ -164,7 +164,7 @@ fn socket_path(dir: &Path) -> PathBuf {
 fn deliver(config: &Config, token: &Token) -> Result<(), Error> {
     // Taking the account's turn first lets a request in flight with the old
     // session finish before the session is replaced.
-    let turn = Turn::take(config)?;
+    let turn = Turn::take(config, None)?;
     let dir = &config.dir;
     end(dir)?;
     // The holder outlives this command, so it is not waited for here. It gets

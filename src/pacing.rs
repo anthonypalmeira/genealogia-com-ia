@@ -9,6 +9,7 @@ use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io::ErrorKind,
     path::PathBuf,
+    sync::mpsc::Receiver,
     time::Duration,
 };
 
@@ -58,7 +59,7 @@ pub(crate) struct Turn {
 
 impl Turn {
     /// Waits for the account lock and reads the pacing state.
-    pub(crate) fn take(config: &Config) -> Result<Self, Error> {
+    pub(crate) fn take(config: &Config, failures: Option<&Receiver<Error>>) -> Result<Self, Error> {
         let dir = config.state_dir()?;
         let path = dir.join("pacing.json");
         let context = || format!("não consegui usar o ritmo em {}", dir.display());
@@ -70,14 +71,27 @@ impl Turn {
             .truncate(false)
             .open(dir.join("pacing.lock"))
             .with_context(context)?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
-                eprintln!("garimpo: aguardando outro processo garimpo da mesma conta");
-                lock.lock().with_context(context)?;
+        let mut announced = false;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::Error(error)) => {
+                    return Err(anyhow::Error::new(error).context(context()).into());
+                }
+                Err(TryLockError::WouldBlock) => {}
             }
-            Err(TryLockError::Error(error)) => {
-                return Err(anyhow::Error::new(error).context(context()).into());
+            if !announced {
+                eprintln!("garimpo: aguardando outro processo garimpo da mesma conta");
+                announced = true;
+            }
+            let Some(failures) = failures else {
+                lock.lock().with_context(context)?;
+                break;
+            };
+            // A file lock cannot wake us when a transfer fails. Wait on the
+            // failure channel between attempts to acquire a contended lock.
+            if let Ok(error) = failures.recv_timeout(Duration::from_millis(50)) {
+                return Err(error);
             }
         }
         let state = match fs::read_to_string(&path) {

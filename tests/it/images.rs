@@ -1,13 +1,14 @@
 use std::{
     fs,
-    io::Cursor,
+    io::{BufRead, BufReader, Cursor},
     path::Path,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use image::{DynamicImage, GrayImage, ImageFormat, Luma};
@@ -290,22 +291,94 @@ fn a_403_that_is_not_about_the_image_is_a_block_and_stops_the_download() {
 }
 
 #[test]
-fn a_refused_signed_address_stops_the_film_download() {
-    let fs = FakeServer::start(|request| match asked(request) {
-        Asked::Signed(1) => Reply::empty(404),
+fn a_refused_signed_address_stops_the_worker_waiting_for_the_image_interval() {
+    refuse_during(Wait::ImageInterval);
+}
+
+#[test]
+fn a_refused_signed_address_stops_the_worker_waiting_for_the_account_lock() {
+    refuse_during(Wait::AccountLock);
+}
+
+enum Wait {
+    ImageInterval,
+    AccountLock,
+}
+
+fn refuse_during(wait: Wait) {
+    let (refuse, waiting) = mpsc::channel();
+    let waiting = Mutex::new(waiting);
+    let fs = FakeServer::start(move |request| match asked(request) {
+        Asked::Signed(1) => {
+            waiting
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            Reply::empty(404)
+        }
         _ => open_film(2, request),
     });
-    let env = TestEnv::logged_in(&fs);
+    let interval = match wait {
+        Wait::ImageInterval => "6000",
+        Wait::AccountLock => "2000",
+    };
+    let env = TestEnv::logged_in(&fs).with_var("GARIMPO_INTERVALO_IMAGENS_MS", interval);
 
-    let refused = env.run(&["imagens", "baixar", FILM, "--paralelo", "1"]);
-    assert_eq!(refused.code, 1, "{}", refused.stderr);
-    assert!(refused.stderr.contains("404"), "{}", refused.stderr);
+    let mut child = env
+        .command(&["imagens", "baixar", FILM, "--paralelo", "2"])
+        .spawn()
+        .unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (lines, messages) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        for line in BufReader::new(stderr).lines() {
+            lines.send(line.unwrap()).unwrap();
+        }
+    });
+    let wait_for = |message: &str| loop {
+        let line = messages.recv_timeout(Duration::from_secs(10)).ok()?;
+        if line.contains(message) {
+            return Some(());
+        }
+    };
+    let exited = (|| {
+        wait_for("para respeitar o ritmo")?;
+        let _held_turn = match wait {
+            Wait::ImageInterval => None,
+            Wait::AccountLock => {
+                let lock = fs::File::open(env.state_dir().join("pacing.lock")).unwrap();
+                lock.lock().unwrap();
+                wait_for("aguardando outro processo")?;
+                Some(lock)
+            }
+        };
+        refuse.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if child.try_wait().unwrap().is_some() {
+                return Some(());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        None
+    })();
+    if exited.is_none() {
+        child.kill().unwrap();
+    }
+    let status = child.wait().unwrap();
+    reader.join().unwrap();
+    let reason = messages.into_iter().collect::<Vec<_>>().join("\n");
     assert!(
-        refused.stderr.contains("endereço assinado"),
-        "{}",
-        refused.stderr
+        exited.is_some(),
+        "o comando não saiu durante a espera: {reason}"
     );
     assert_eq!(asked_full(&fs, 2), 0);
+    assert_eq!(status.code(), Some(1), "{reason}");
+    assert!(
+        reason.contains("404") && reason.contains("endereço assinado"),
+        "{reason}"
+    );
 }
 
 #[test]
