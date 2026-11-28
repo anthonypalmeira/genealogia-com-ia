@@ -87,17 +87,11 @@ pub(super) fn download(
                 }
                 // The address is fixed: asking again gives the same one, so the
                 // only remedy is to wait.
-                Err(Error::ImageStorage {
-                    status,
-                    retry_after,
-                }) => {
-                    let wait = match retry_after {
-                        Some(seconds) if seconds.bytes().all(|b| b.is_ascii_digit()) => {
-                            format!("os {seconds} s que ele pediu")
-                        }
-                        Some(date) => format!("até {date}, como ele pediu"),
-                        None => "alguns minutos".to_owned(),
-                    };
+                Err(Error::ImageStorage { status, pause }) => {
+                    let wait = pause.map_or_else(
+                        || "alguns minutos".to_owned(),
+                        |pause| format!("os {} s que ele pediu", pause.as_secs()),
+                    );
                     return Err(anyhow!(
                         "o armazenamento de retratos respondeu {status} ao endereço fixo do \
                          retrato de {person}; espere {wait} antes de rodar de novo"

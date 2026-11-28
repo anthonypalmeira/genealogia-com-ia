@@ -1,7 +1,7 @@
 //! The errors an agent has to tell apart, each with its own exit code and the
 //! next step to take. Messages are in Portuguese, like the rest of the CLI.
 
-use std::fmt;
+use std::{fmt, time::Duration};
 
 use crate::familysearch::{PersonId, SourceId};
 
@@ -48,8 +48,9 @@ pub enum Error {
     #[error("o armazenamento de imagens respondeu {status}")]
     ImageStorage {
         status: u16,
-        /// `Retry-After` as the storage sent it: seconds or an HTTP date.
-        retry_after: Option<String>,
+        /// The pause the storage asked for with `Retry-After`, already held
+        /// by the account's regulator.
+        pause: Option<Duration>,
     },
     /// FamilySearch asked for a pause longer than the command accepts to wait.
     #[error("bloqueio: o FamilySearch pediu uma pausa e ainda faltam {seconds} s")]

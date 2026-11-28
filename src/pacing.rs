@@ -157,6 +157,16 @@ impl Turn {
         self.save()
     }
 
+    /// Holds every request of the account for `pause` from `now_ms`, for a
+    /// pause asked outside a request to FamilySearch, as by the image
+    /// storage. A pause that ends later is kept.
+    pub(crate) fn hold(mut self, now_ms: u64, pause: Duration) -> Result<(), Error> {
+        // Counted from the next millisecond, like the pauses `record` saves.
+        let until_ms = now_ms.saturating_add(1).saturating_add(millis(pause));
+        self.state.paused_until_ms = self.state.paused_until_ms.max(until_ms);
+        self.save()
+    }
+
     /// Resets the request count: a new session has started. The pause and the
     /// window still hold, because the limit belongs to the account, not to the
     /// session.

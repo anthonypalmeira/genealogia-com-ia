@@ -12,6 +12,7 @@ use std::{
 };
 
 use anyhow::{Context, anyhow};
+use chrono::{DateTime, NaiveDateTime};
 use serde_json::Value;
 use ureq::{Agent, config::Config as HttpConfig};
 
@@ -23,14 +24,18 @@ use crate::{
     session::{self, Token},
 };
 
+#[cfg(test)]
+mod tests;
+
 /// The media type of the tree routes, with the FamilySearch extensions.
 const MEDIA_TYPE: &str = "application/x-fs-v1+json";
 
 /// The media type the website's own routes answer in.
 const SITE_MEDIA_TYPE: &str = "application/json";
 
-/// How many times a request is made while the server answers 429.
-const ATTEMPTS: u32 = 3;
+/// How many times a request is made while the server answers 429, and an
+/// image is asked for while its storage asks for a pause.
+pub(crate) const ATTEMPTS: u32 = 3;
 
 /// What a request is: where it goes and what it carries.
 #[derive(Debug, Clone, Copy)]
@@ -172,7 +177,9 @@ impl<'a> Transport<'a> {
 
     /// Stores what the address of an image holds in `into`: the signed
     /// address of a film image or the fixed address of a portrait. Neither
-    /// request carries the session or includes the address in an error.
+    /// request carries the session or includes the address in an error. A
+    /// pause the storage asks for holds every request of the account, like
+    /// the pauses FamilySearch asks for.
     pub(crate) fn transfer(&self, address: &str, into: &Path) -> Result<(), Error> {
         let mut response = self.agent.get(address).call().map_err(|error| {
             let cause = match error {
@@ -184,13 +191,19 @@ impl<'a> Transport<'a> {
         })?;
         let status = response.status().as_u16();
         if !(200..=299).contains(&status) {
-            let retry_after = response.headers().get("retry-after");
-            return Err(Error::ImageStorage {
-                status,
-                retry_after: retry_after
-                    .and_then(|value| value.to_str().ok())
-                    .map(|value| value.trim().to_owned()),
-            });
+            let answered_ms = now_ms()?;
+            let asked = response.headers().get("retry-after");
+            let pause = asked
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| retry_after(value, answered_ms));
+            if let Some(pause) = pause {
+                eprintln!(
+                    "garimpo: o armazenamento de imagens respondeu {status}; pausa de {} s",
+                    pause.as_secs()
+                );
+                Turn::take(self.config)?.hold(answered_ms, pause)?;
+            }
+            return Err(Error::ImageStorage { status, pause });
         }
         File::create(into)
             .and_then(|mut file| io::copy(&mut response.body_mut().as_reader(), &mut file))
@@ -205,17 +218,6 @@ impl<'a> Transport<'a> {
     fn send(&self, call: Call, path: &str) -> Result<Response, Error> {
         let method = call.method();
         for attempt in 0..ATTEMPTS {
-            // The turn lasts until the response is consumed or dropped.
-            let mut turn = Turn::take(self.config)?;
-            let way = match call {
-                Call::SiteGet if bridge::is_open(&self.config.dir) => Way::Tab,
-                Call::Get
-                | Call::Post(_)
-                | Call::Portrait
-                | Call::SiteGet
-                | Call::StorageGet
-                | Call::Download(_) => Way::Direct(self.token()?),
-            };
             // Only a 429 leads to another attempt. When that attempt cannot be
             // made, the block is still what happened to the request.
             let blocked = || Error::Blocked {
@@ -223,31 +225,51 @@ impl<'a> Transport<'a> {
                 status: 429,
                 path: path.to_owned(),
             };
-            // A session not held yet is checked outside the held one's cap; the
-            // pause and the window still hold, since they belong to the account.
-            if self.unheld.is_none() {
-                match turn.capped(self.config) {
-                    // The blocked request was the last one the cap allowed.
-                    Err(Error::SessionCap { .. }) if attempt > 0 => return Err(blocked()),
-                    capped => capped?,
+            // The turn lasts until the response is consumed or dropped. It is
+            // let go while the request waits, so a pause recorded meanwhile,
+            // as by the image storage, still holds the request.
+            let (mut turn, way) = loop {
+                let turn = Turn::take(self.config)?;
+                let way = match call {
+                    Call::SiteGet if bridge::is_open(&self.config.dir) => Way::Tab,
+                    Call::Get
+                    | Call::Post(_)
+                    | Call::Portrait
+                    | Call::SiteGet
+                    | Call::StorageGet
+                    | Call::Download(_) => Way::Direct(self.token()?),
+                };
+                // A session not held yet is checked outside the held one's cap;
+                // the pause and the window still hold, since they belong to the
+                // account.
+                if self.unheld.is_none() {
+                    match turn.capped(self.config) {
+                        // The blocked request was the last one the cap allowed.
+                        Err(Error::SessionCap { .. }) if attempt > 0 => return Err(blocked()),
+                        capped => capped?,
+                    }
                 }
-            }
-            let wait = turn.wait(self.config, now_ms()?);
-            // A pause counts from the millisecond after the answer, so one
-            // of exactly the longest wait shows as a millisecond more.
-            let longest = Duration::from_secs(self.config.max_wait_s);
-            if wait > longest.saturating_add(Duration::from_millis(1)) {
-                return Err(Error::Paused {
-                    seconds: wait.as_secs(),
-                });
-            }
-            if wait >= Duration::from_secs(1) {
-                eprintln!(
-                    "garimpo: aguardando {} s para respeitar o ritmo do FamilySearch",
-                    wait.as_secs()
-                );
-            }
-            thread::sleep(wait);
+                let wait = turn.wait(self.config, now_ms()?);
+                // A pause counts from the millisecond after the answer, so one
+                // of exactly the longest wait shows as a millisecond more.
+                let longest = Duration::from_secs(self.config.max_wait_s);
+                if wait > longest.saturating_add(Duration::from_millis(1)) {
+                    return Err(Error::Paused {
+                        seconds: wait.as_secs(),
+                    });
+                }
+                if wait.is_zero() {
+                    break (turn, way);
+                }
+                if wait >= Duration::from_secs(1) {
+                    eprintln!(
+                        "garimpo: aguardando {} s para respeitar o ritmo do FamilySearch",
+                        wait.as_secs()
+                    );
+                }
+                drop(turn);
+                thread::sleep(wait);
+            };
             let started = Instant::now();
             let exchanged = match way {
                 Way::Direct(token) => self.direct(call, token, path),
@@ -525,4 +547,22 @@ fn now_ms() -> Result<u64, Error> {
 /// A header whose value is a whole number, such as `Retry-After` in seconds.
 fn number(header: Option<&str>) -> Option<u64> {
     header?.trim().parse().ok()
+}
+
+/// The pause a `Retry-After` asks for, in seconds or until an HTTP date in
+/// any of its three formats, all in UTC. A date already past asks for none.
+#[must_use = "the pause is only useful to hold the requests with it"]
+fn retry_after(value: &str, now_ms: u64) -> Option<Duration> {
+    if let Some(seconds) = number(Some(value)) {
+        return Some(Duration::from_secs(seconds));
+    }
+    let value = value.trim();
+    // The preferred format, then the obsolete ones of RFC 850 and asctime.
+    let until = DateTime::parse_from_rfc2822(value)
+        .map(|date| date.naive_utc())
+        .or_else(|_| NaiveDateTime::parse_from_str(value, "%A, %d-%b-%y %H:%M:%S GMT"))
+        .or_else(|_| NaiveDateTime::parse_from_str(value, "%a %b %e %H:%M:%S %Y"))
+        .ok()?;
+    let until_ms = u64::try_from(until.and_utc().timestamp_millis()).ok()?;
+    Some(Duration::from_millis(until_ms.saturating_sub(now_ms)))
 }

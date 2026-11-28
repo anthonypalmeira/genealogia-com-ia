@@ -180,6 +180,13 @@ impl Drop for FakeServer {
     }
 }
 
+/// The HTTP date `seconds` from now, as a `Retry-After` may carry it.
+pub(crate) fn http_date(seconds: i64) -> String {
+    (chrono::Utc::now() + chrono::TimeDelta::seconds(seconds))
+        .format("%a, %d %b %Y %H:%M:%S GMT")
+        .to_string()
+}
+
 /// The ids asked of the batch persons route.
 pub(crate) fn pids(request: &Request) -> Vec<String> {
     let list = request

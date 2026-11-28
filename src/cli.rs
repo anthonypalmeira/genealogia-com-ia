@@ -1147,6 +1147,9 @@ pub enum ImagesCommand {
                       é pedida de novo sem --tentar-pendentes. Qualquer outro 403 é bloqueio: \
                       o comando para com 4 e nenhuma outra imagem é pedida.\n\nOs pedidos ao FamilySearch saem um por vez, no \
                       ritmo da conta; só as transferências do armazenamento correm em paralelo. \
+                      Uma pausa que o armazenamento pede (`Retry-After`) vale para a conta \
+                      inteira, como as do FamilySearch: o comando espera até --espera-max-s e \
+                      pede a imagem de novo, ou sai com 4 e diz quanto falta. \
                       Depois de um bloqueio ou do teto da sessão, o que já veio fica guardado: \
                       repita o mesmo comando. Linha: grupo, baixadas agora, já havia, pendentes \
                       de acesso, pasta. O andamento sai na saída de erro."
