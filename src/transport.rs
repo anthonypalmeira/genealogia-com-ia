@@ -238,7 +238,7 @@ impl<'a> Transport<'a> {
             // The turn lasts until the response is consumed or dropped. It is
             // let go while the request waits, so a pause recorded meanwhile,
             // as by the image storage, still holds the request.
-            let (mut turn, way) = loop {
+            let wait_for_turn = || loop {
                 let turn = Turn::take(self.config, failures)?;
                 let way = match call {
                     Call::SiteGet if bridge::is_open(&self.config.dir) => Way::Tab,
@@ -269,7 +269,7 @@ impl<'a> Transport<'a> {
                     });
                 }
                 if wait.is_zero() {
-                    break (turn, way);
+                    return Ok((turn, way));
                 }
                 if wait >= Duration::from_secs(1) {
                     eprintln!(
@@ -286,11 +286,15 @@ impl<'a> Transport<'a> {
                     thread::sleep(wait);
                 }
             };
+            let ready = wait_for_turn();
+            // A transfer failure wins up to admission. After that the
+            // account's response decides the outcome of this request.
             if let Some(failures) = failures
                 && let Ok(error) = failures.try_recv()
             {
                 return Err(error);
             }
+            let (mut turn, way) = ready?;
             let started = Instant::now();
             let exchanged = match way {
                 Way::Direct(token) => self.direct(call, token, path),

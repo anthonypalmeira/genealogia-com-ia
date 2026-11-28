@@ -9,7 +9,7 @@ use std::{
     fs,
     io::Cursor,
     path::{Path, PathBuf},
-    sync::{Mutex, mpsc},
+    sync::{Mutex, Once, mpsc},
     thread,
 };
 
@@ -357,10 +357,9 @@ fn download(
         failure: None,
         failures,
     });
-    let stop = |error| {
-        // The first failure is enough to stop the download.
-        let _ = failed.try_send(error);
-    };
+    // Once the requester receives the first failure, no later failure can replace it.
+    let first = Once::new();
+    let stop = |error| first.call_once(|| failed.send(error).expect("queue outlives the workers"));
     thread::scope(|scope| {
         let (results, inbox) = mpsc::sync_channel(workers);
         for _ in 0..workers.min(wanted.len()) {

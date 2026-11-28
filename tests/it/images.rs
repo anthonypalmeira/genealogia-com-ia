@@ -8,7 +8,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use image::{DynamicImage, GrayImage, ImageFormat, Luma};
@@ -329,45 +329,51 @@ fn refuse_during(wait: Wait) {
         .command(&["imagens", "baixar", FILM, "--paralelo", "2"])
         .spawn()
         .unwrap();
-    let exited = thread::scope(|scope| {
-        let (lines, messages) = mpsc::channel();
-        let (finished, exit) = mpsc::channel();
-        scope.spawn(move || {
-            let reason = BufReader::new(child.stderr.take().unwrap())
-                .lines()
-                .map(Result::unwrap)
-                .inspect(|line| {
-                    let _ = lines.send(line.clone());
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            let _ = finished.send((child.wait().unwrap(), reason));
-        });
-        let wait_for = |message: &str| loop {
-            let line = messages
-                .recv_timeout(Duration::from_secs(10))
-                .expect(message);
-            if line.contains(message) {
-                break;
-            }
-        };
-        wait_for("para respeitar o ritmo");
-        let held_turn = match wait {
+    let stderr = child.stderr.take().unwrap();
+    let (lines, messages) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        for line in BufReader::new(stderr).lines() {
+            lines.send(line.unwrap()).unwrap();
+        }
+    });
+    let wait_for = |message: &str| loop {
+        let line = messages.recv_timeout(Duration::from_secs(10)).ok()?;
+        if line.contains(message) {
+            return Some(());
+        }
+    };
+    let exited = (|| {
+        wait_for("para respeitar o ritmo")?;
+        let _held_turn = match wait {
             Wait::ImageInterval => None,
             Wait::AccountLock => {
                 let lock = fs::File::open(env.state_dir().join("pacing.lock")).unwrap();
                 lock.lock().unwrap();
-                wait_for("aguardando outro processo");
+                wait_for("aguardando outro processo")?;
                 Some(lock)
             }
         };
         refuse.send(()).unwrap();
-        let exited = exit.recv_timeout(Duration::from_secs(3));
-        drop(held_turn);
-        exited
-    });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if child.try_wait().unwrap().is_some() {
+                return Some(());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        None
+    })();
+    if exited.is_none() {
+        child.kill().unwrap();
+    }
+    let status = child.wait().unwrap();
+    reader.join().unwrap();
+    let reason = messages.into_iter().collect::<Vec<_>>().join("\n");
+    assert!(
+        exited.is_some(),
+        "o comando não saiu durante a espera: {reason}"
+    );
     assert_eq!(asked_full(&fs, 2), 0);
-    let (status, reason) = exited.expect("o comando deve sair enquanto o segundo pedido espera");
     assert_eq!(status.code(), Some(1), "{reason}");
     assert!(
         reason.contains("404") && reason.contains("endereço assinado"),
