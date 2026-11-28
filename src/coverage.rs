@@ -234,6 +234,7 @@ impl Coverage {
             | Error::ImageStorage { .. }
             | Error::Paused { .. }
             | Error::SessionExpired
+            | Error::SessionRedirected { .. }
             // Inside a search, only an answer of FamilySearch is an input
             // error: a redirect or a 404.
             | Error::Input(_)

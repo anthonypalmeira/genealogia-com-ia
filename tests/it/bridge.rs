@@ -251,11 +251,18 @@ fn tab_with(env: &TestEnv, fs: &FakeServer, cookie: Option<&str>) -> FakeTab {
     FakeTab::attach(opened["endereco"].as_str().unwrap(), fs.url(), cookie)
 }
 
-/// A fake FamilySearch that knows only the sessions in `valid`, and answers
-/// `sessao-vazia` with no user at all.
+/// Where the fake FamilySearch sends a session it redirects: a login whose
+/// address carries details of the account.
+const LOGIN: &str =
+    "https://login.exemplo.invalid/entrar?conta=SINT-CONTA-01&retorno=%2Ftree&chave=sintetica-123";
+
+/// A fake FamilySearch that knows only the sessions in `valid`, answers
+/// `sessao-vazia` with no user at all and sends `sessao-redirecionada` to
+/// the login.
 fn knowing(valid: &'static [&'static str]) -> FakeServer {
     FakeServer::start(move |request| match request.header("Authorization") {
         Some("Bearer sessao-vazia") => Reply::empty(204),
+        Some("Bearer sessao-redirecionada") => Reply::empty(302).with_header("Location", LOGIN),
         Some(header)
             if valid
                 .iter()
@@ -307,6 +314,7 @@ fn the_tab_hands_over_its_session_checked_and_never_shown() {
 fn a_stale_or_missing_session_in_the_tab_keeps_the_held_one() {
     for (cookie, code) in [
         (Some("sessao-velha"), 3),
+        (Some("sessao-redirecionada"), 3),
         (Some("sessao-vazia"), 1),
         (None, 3),
     ] {
@@ -321,6 +329,16 @@ fn a_stale_or_missing_session_in_the_tab_keeps_the_held_one() {
 
         assert_eq!(delivered.code, code, "{cookie:?}: {}", delivered.stderr);
         assert_eq!(checked.code, 0, "{cookie:?}: {}", checked.stderr);
+        // Nothing of where a redirect points is shown.
+        let shown = format!("{}{}", delivered.stdout, delivered.stderr);
+        for detail in [
+            "login.exemplo.invalid",
+            "/entrar",
+            "SINT-CONTA-01",
+            "sintetica-123",
+        ] {
+            assert!(!shown.contains(detail), "{cookie:?}: {shown}");
+        }
     }
 }
 

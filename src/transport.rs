@@ -388,6 +388,12 @@ impl<'a> Transport<'a> {
                     }
                     let to = location.as_deref().unwrap_or("outro endereço");
                     return match call {
+                        // The route of the current user checks the session:
+                        // a redirect there is the login asked for. Where it
+                        // points may carry details of the account.
+                        Call::Get if path == session::CURRENT_USER => {
+                            Err(Error::SessionRedirected { status })
+                        }
                         // A merged person answers with one.
                         Call::Get | Call::Post(_) | Call::Portrait => Err(Error::Input(format!(
                             "{path} mudou para {to} ({status}); a pessoa pode ter sido \
