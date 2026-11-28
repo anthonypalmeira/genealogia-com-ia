@@ -84,7 +84,7 @@ impl CurrentUser {
         struct Users {
             users: [CurrentUser; 1],
         }
-        let reply = transport.get("/platform/users/current")?;
+        let reply = transport.get_session("/platform/users/current")?;
         let Users { users: [user] } = serde_json::from_str(&reply.body)
             .map_err(|_| anyhow!("a resposta do FamilySearch não identifica o usuário atual"))?;
         Ok(user)

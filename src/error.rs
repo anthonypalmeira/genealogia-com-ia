@@ -33,6 +33,15 @@ pub enum Error {
     /// FamilySearch rejected the held session (401).
     #[error("login necessário: a sessão do FamilySearch expirou")]
     SessionExpired,
+    /// FamilySearch answered the session check with a redirect, as to its
+    /// login. Of where it points, only the host is kept: the rest may carry
+    /// details of the account.
+    #[error(
+        "login necessário: o FamilySearch respondeu {status} à conferência da sessão, \
+         redirecionando para {}",
+        host.as_deref().unwrap_or("outro endereço")
+    )]
+    SessionRedirected { status: u16, host: Option<String> },
     /// The service blocked the request: 403, or 429 even after the pauses.
     #[error("bloqueio: o {service} respondeu {status} em {path}")]
     Blocked {
@@ -85,7 +94,7 @@ impl Error {
         match self {
             Self::Other(_) | Self::ImageStorage { .. } => 1,
             Self::Input(_) => 2,
-            Self::SessionMissing | Self::SessionExpired => 3,
+            Self::SessionMissing | Self::SessionExpired | Self::SessionRedirected { .. } => 3,
             Self::Blocked { .. } | Self::Restricted { .. } | Self::Paused { .. } => 4,
             Self::SessionCap { .. } => 5,
             Self::WriteNotAuthorized => 6,
@@ -104,7 +113,7 @@ impl Error {
                 "repita o comando para pedir outro endereço assinado da imagem de filme".into()
             }
             Self::Input(_) => "corrija a entrada (veja `garimpo --help`) e rode de novo".into(),
-            Self::SessionMissing | Self::SessionExpired => {
+            Self::SessionMissing | Self::SessionExpired | Self::SessionRedirected { .. } => {
                 "abra https://www.familysearch.org/tree/pedigree/landscape no navegador do \
                  agente e espere o usuário entrar até a árvore aparecer; rode `garimpo ponte abrir`, avalie o trecho na aba, entregue a \
                  sessão com `garimpo sessao entregar --pela-ponte` e rode de novo (sem \
