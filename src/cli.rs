@@ -480,7 +480,13 @@ pub enum FsCommand {
     },
     #[command(
         name = "fontes",
-        about = "As fontes anexadas a uma pessoa. Linha: id da fonte, título, URL, agente, data UTC, evento (`criacao` do anexo ou, sem ela, a última `alteracao`), autoria desse agente"
+        about = "As fontes anexadas a uma pessoa. Linha: id da fonte, título, URL, agente, data UTC, evento (`criacao` do anexo ou, sem ela, a última `alteracao`), autoria desse agente",
+        long_about = "As fontes anexadas a uma pessoa. Linha: id da fonte, título, URL, agente, \
+                      data UTC, evento (`criacao` do anexo ou, sem ela, a última `alteracao`), \
+                      autoria desse agente.\n\nA autoria (`proprio`, `outro` ou `desconhecido`) \
+                      compara o agente com o usuário da sessão, buscado num segundo pedido. Com \
+                      um só pedido sobrando no teto da sessão, as linhas saem com autoria \
+                      `desconhecido` e um aviso na saída de erro."
     )]
     Sources {
         #[arg(value_name = "ID")]
@@ -488,7 +494,13 @@ pub enum FsCommand {
     },
     #[command(
         name = "notas",
-        about = "As notas de uma pessoa. Linha: assunto, texto, agente, data UTC, evento (`criacao` ou, sem ela, a última `alteracao`), autoria desse agente"
+        about = "As notas de uma pessoa. Linha: assunto, texto, agente, data UTC, evento (`criacao` ou, sem ela, a última `alteracao`), autoria desse agente",
+        long_about = "As notas de uma pessoa. Linha: assunto, texto, agente, data UTC, evento \
+                      (`criacao` ou, sem ela, a última `alteracao`), autoria desse agente.\n\nA \
+                      autoria (`proprio`, `outro` ou `desconhecido`) compara o agente com o \
+                      usuário da sessão, buscado num segundo pedido. Com um só pedido sobrando \
+                      no teto da sessão, as linhas saem com autoria `desconhecido` e um aviso na \
+                      saída de erro."
     )]
     Notes {
         #[arg(value_name = "ID")]
