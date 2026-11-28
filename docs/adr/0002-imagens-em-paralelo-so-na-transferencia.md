@@ -15,4 +15,4 @@ Isso é possível porque a imagem em resolução original chega em dois passos: 
 - Em `garimpo fs retratos`, o pedido de cada retrato também passa pelo regulador da conta e, quando o FamilySearch redireciona para a imagem, segura o pedido seguinte pelo intervalo das imagens. A transferência da miniatura vem da CDN, fora da vez da conta e sem a sessão.
 - O ganho do paralelo é limitado pelo intervalo: com transferências mais curtas que ele, o download anda no ritmo do intervalo.
 - As miniaturas de filme vêm na própria resposta, sem redirecionamento: seguem em série, sem o intervalo, e contam no teto da sessão.
-- Os endereços do armazenamento vêm das notas de outro projeto e não foram conferidos com a conta logada: veja o teste real em `scripts/real_test.sh`.
+- Os endereços do armazenamento vieram das notas de outro projeto. Em 28/11/2026, com a sessão do FamilySearch logada, o roteiro `scripts/real_test.sh` baixou as duas primeiras imagens do filme padrão no commit `5d434f4`, conforme a [issue #39](https://github.com/anthonypalmeira/genealogia-com-ia/issues/39).
