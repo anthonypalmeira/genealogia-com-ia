@@ -12,7 +12,7 @@ Sobe a nota de um elo percorrendo uma **fila** de estratégias, da que mais rend
 ## Passos
 
 1. **Abra** pela [abertura comum](../../docs/skills/abertura.md).
-2. **Fixe o alvo.** A nota-alvo vale para a filiação e para a identidade. O elo sem nota no estado é graduado antes, pelos passos da skill `validar-linhagem`, dos documentos às decisões do pesquisador. Pronto quando o estado traz as duas notas em vigor e a nota-alvo está no relatório da conversa.
+2. **Fixe o alvo.** A nota-alvo vale para a filiação e para a identidade. O elo sem nota da régua é graduado antes, pelos passos da skill `validar-linhagem`, dos documentos às decisões do pesquisador: tanto o de notas em ∅ quanto aquele cujas notas em vigor vêm só de decisões do pesquisador, como as trazidas ao [montar a pasta](../../modelos/pesquisa/README.md#montar-a-pasta). Nele, a decisão segue como nota em vigor, com a da régua ao lado. Pronto quando o estado traz as duas notas em vigor, cada decisão do pesquisador tem a nota da régua ao lado e a nota-alvo está no relatório da conversa.
 3. **Leia o que já está baixado ou anexado**, antes de qualquer busca nova: é a estratégia que mais rende.
    - os documentos do estado sem a etiqueta [V];
    - as imagens e os textos de `pesquisa/imagens/` que a abertura deu como não lidos;
