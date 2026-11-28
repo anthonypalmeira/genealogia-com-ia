@@ -362,7 +362,8 @@ fn download(
                 // The image to ask for again, and how many times it was
                 // asked: its storage asked for a pause, which the regulator
                 // holds, so asking again waits for the pause first, or stops
-                // the download when the pause is longer than the command waits.
+                // the download when the pause is longer than the command
+                // waits. After the last try, the download stops at the pause.
                 let mut again = None;
                 loop {
                     // The lock is the line for the account's turn: it is
@@ -392,13 +393,18 @@ fn download(
                             matches!(&asked, Err(error) if !matches!(error, Error::Restricted { .. }));
                         (number, times + 1, file, asked)
                     };
-                    let fetched = keep(transport, asked, &file);
-                    if times < ATTEMPTS
-                        && matches!(fetched, Err(Error::ImageStorage { pause: Some(_), .. }))
-                    {
-                        again = Some((number, times));
-                        continue;
-                    }
+                    let fetched = match keep(transport, asked, &file) {
+                        Err(Error::ImageStorage { pause: Some(_), .. }) if times < ATTEMPTS => {
+                            again = Some((number, times));
+                            continue;
+                        }
+                        Err(Error::ImageStorage {
+                            pause: Some(pause), ..
+                        }) => Err(Error::Paused {
+                            seconds: pause.as_secs(),
+                        }),
+                        fetched => fetched,
+                    };
                     if fetched.is_err() {
                         stop();
                     }

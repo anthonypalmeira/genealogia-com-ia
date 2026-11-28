@@ -309,34 +309,60 @@ fn a_refused_signed_address_stops_the_film_download() {
 }
 
 #[test]
-fn a_pause_the_storage_asks_for_holds_the_next_request_and_the_image_is_asked_again() {
+fn a_pause_the_storage_asks_for_holds_every_request_and_the_image_is_asked_again() {
     let paused = Arc::new(AtomicBool::new(false));
     let fs = FakeServer::start({
         let paused = Arc::clone(&paused);
         move |request| match asked(request) {
+            // Answered once the other worker is already waiting its turn.
             Asked::Signed(1) if !paused.swap(true, Ordering::Relaxed) => {
-                Reply::empty(503).with_header("Retry-After", "1")
+                thread::sleep(Duration::from_millis(200));
+                Reply::empty(503).with_header("Retry-After", "2")
             }
             _ => open_film(2, request),
         }
     });
-    let env = TestEnv::logged_in(&fs);
+    let env = TestEnv::new(&fs).with_var("GARIMPO_INTERVALO_IMAGENS_MS", "500");
+    env.deliver_session();
 
-    let downloaded = env.run(&["imagens", "baixar", FILM, "--paralelo", "1"]);
+    let downloaded = env.run(&["imagens", "baixar", FILM, "--paralelo", "2"]);
 
     assert_eq!(downloaded.code, 0, "{}", downloaded.stderr);
     assert_eq!(downloaded.stdout, format!("{FILM}\t2\t0\t0\timagens\n"));
-    // The request after the pause asks FamilySearch for the same image, for
-    // another signed address, once the pause is over.
+    // Image 1 is asked again, for another signed address, and no request to
+    // FamilySearch goes out before the pause is over: not even the one the
+    // other worker was already waiting to make.
+    assert_eq!([1, 2].map(|number| asked_full(&fs, number)), [2, 1]);
     let requests = fs.requests();
     let paused_at = requests
         .iter()
         .position(|request| matches!(asked(request), Asked::Signed(1)))
         .unwrap();
-    let next = &requests[paused_at + 1];
-    assert!(matches!(asked(next), Asked::Full(1)), "{}", next.path);
-    let gap = next.arrived - requests[paused_at].arrived;
-    assert!(gap >= Duration::from_secs(1), "{gap:?}");
+    for request in &requests[paused_at..] {
+        if let Asked::Full(_) = asked(request) {
+            let gap = request.arrived - requests[paused_at].arrived;
+            assert!(gap >= Duration::from_secs(2), "{}: {gap:?}", request.path);
+        }
+    }
+}
+
+#[test]
+fn a_storage_that_keeps_asking_for_a_pause_stops_the_download_after_three_tries() {
+    let fs = FakeServer::start(|request| match asked(request) {
+        Asked::Signed(_) => Reply::empty(503).with_header("Retry-After", "0"),
+        _ => open_film(2, request),
+    });
+    let env = TestEnv::logged_in(&fs);
+
+    let stopped = env.run(&["imagens", "baixar", FILM, "--paralelo", "1"]);
+
+    assert_eq!(stopped.code, 4, "{}", stopped.stderr);
+    assert!(
+        stopped.stderr.contains("próximo passo: espere"),
+        "{}",
+        stopped.stderr
+    );
+    assert_eq!([1, 2].map(|number| asked_full(&fs, number)), [3, 0]);
 }
 
 #[test]

@@ -215,17 +215,6 @@ impl<'a> Transport<'a> {
     fn send(&self, call: Call, path: &str) -> Result<Response, Error> {
         let method = call.method();
         for attempt in 0..ATTEMPTS {
-            // The turn lasts until the response is consumed or dropped.
-            let mut turn = Turn::take(self.config)?;
-            let way = match call {
-                Call::SiteGet if bridge::is_open(&self.config.dir) => Way::Tab,
-                Call::Get
-                | Call::Post(_)
-                | Call::Portrait
-                | Call::SiteGet
-                | Call::StorageGet
-                | Call::Download(_) => Way::Direct(self.token()?),
-            };
             // Only a 429 leads to another attempt. When that attempt cannot be
             // made, the block is still what happened to the request.
             let blocked = || Error::Blocked {
@@ -233,31 +222,51 @@ impl<'a> Transport<'a> {
                 status: 429,
                 path: path.to_owned(),
             };
-            // A session not held yet is checked outside the held one's cap; the
-            // pause and the window still hold, since they belong to the account.
-            if self.unheld.is_none() {
-                match turn.capped(self.config) {
-                    // The blocked request was the last one the cap allowed.
-                    Err(Error::SessionCap { .. }) if attempt > 0 => return Err(blocked()),
-                    capped => capped?,
+            // The turn lasts until the response is consumed or dropped. It is
+            // let go while the request waits, so a pause recorded meanwhile,
+            // as by the image storage, still holds the request.
+            let (mut turn, way) = loop {
+                let turn = Turn::take(self.config)?;
+                let way = match call {
+                    Call::SiteGet if bridge::is_open(&self.config.dir) => Way::Tab,
+                    Call::Get
+                    | Call::Post(_)
+                    | Call::Portrait
+                    | Call::SiteGet
+                    | Call::StorageGet
+                    | Call::Download(_) => Way::Direct(self.token()?),
+                };
+                // A session not held yet is checked outside the held one's cap;
+                // the pause and the window still hold, since they belong to the
+                // account.
+                if self.unheld.is_none() {
+                    match turn.capped(self.config) {
+                        // The blocked request was the last one the cap allowed.
+                        Err(Error::SessionCap { .. }) if attempt > 0 => return Err(blocked()),
+                        capped => capped?,
+                    }
                 }
-            }
-            let wait = turn.wait(self.config, now_ms()?);
-            // A pause counts from the millisecond after the answer, so one
-            // of exactly the longest wait shows as a millisecond more.
-            let longest = Duration::from_secs(self.config.max_wait_s);
-            if wait > longest.saturating_add(Duration::from_millis(1)) {
-                return Err(Error::Paused {
-                    seconds: wait.as_secs(),
-                });
-            }
-            if wait >= Duration::from_secs(1) {
-                eprintln!(
-                    "garimpo: aguardando {} s para respeitar o ritmo do FamilySearch",
-                    wait.as_secs()
-                );
-            }
-            thread::sleep(wait);
+                let wait = turn.wait(self.config, now_ms()?);
+                // A pause counts from the millisecond after the answer, so one
+                // of exactly the longest wait shows as a millisecond more.
+                let longest = Duration::from_secs(self.config.max_wait_s);
+                if wait > longest.saturating_add(Duration::from_millis(1)) {
+                    return Err(Error::Paused {
+                        seconds: wait.as_secs(),
+                    });
+                }
+                if wait.is_zero() {
+                    break (turn, way);
+                }
+                if wait >= Duration::from_secs(1) {
+                    eprintln!(
+                        "garimpo: aguardando {} s para respeitar o ritmo do FamilySearch",
+                        wait.as_secs()
+                    );
+                }
+                drop(turn);
+                thread::sleep(wait);
+            };
             let started = Instant::now();
             let exchanged = match way {
                 Way::Direct(token) => self.direct(call, token, path),
@@ -539,6 +548,7 @@ fn number(header: Option<&str>) -> Option<u64> {
 
 /// The pause a `Retry-After` asks for, in seconds or until an HTTP date. A
 /// date already past asks for none.
+#[must_use = "the pause is only useful to hold the requests with it"]
 fn retry_after(value: &str, now_ms: u64) -> Option<Duration> {
     if let Some(seconds) = number(Some(value)) {
         return Some(Duration::from_secs(seconds));
