@@ -6,7 +6,7 @@ use std::{
     fs::File,
     io,
     path::Path,
-    sync::OnceLock,
+    sync::{OnceLock, mpsc::Receiver},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -141,22 +141,22 @@ impl<'a> Transport<'a> {
     }
 
     pub(crate) fn get(&self, path: &str) -> Result<Response, Error> {
-        self.send(Call::Get, path)
+        self.send(Call::Get, path, None)
     }
 
     pub(crate) fn post(&self, path: &str, body: &Value) -> Result<Response, Error> {
-        self.send(Call::Post(body), path)
+        self.send(Call::Post(body), path, None)
     }
 
     /// A GET to the website instead of the API. With the browser bridge open
     /// it is made inside the logged tab; otherwise directly, like any other.
     pub(crate) fn get_site(&self, path: &str) -> Result<Response, Error> {
-        self.send(Call::SiteGet, path)
+        self.send(Call::SiteGet, path, None)
     }
 
     /// A GET to the image storage that answers in JSON.
     pub(crate) fn get_storage(&self, path: &str) -> Result<Response, Error> {
-        self.send(Call::StorageGet, path)
+        self.send(Call::StorageGet, path, None)
     }
 
     /// Asks the image storage for an image, at the account's pace like any
@@ -165,14 +165,19 @@ impl<'a> Transport<'a> {
     /// storage, which is returned for [`Self::transfer`]: that one request
     /// goes outside the account's turn, so the transfers of several threads
     /// overlap while the requests to FamilySearch stay one at a time.
-    pub(crate) fn ask_image(&self, path: &str, into: &Path) -> Result<Option<String>, Error> {
-        Ok(self.send(Call::Download(into), path)?.location)
+    pub(crate) fn ask_image(
+        &self,
+        path: &str,
+        into: &Path,
+        failures: Option<&Receiver<Error>>,
+    ) -> Result<Option<String>, Error> {
+        Ok(self.send(Call::Download(into), path, failures)?.location)
     }
 
     /// Asks for the portrait of a person. The answer is the address of the
     /// image, for [`Self::transfer`], or `None` when the person has none.
     pub(crate) fn ask_portrait(&self, path: &str) -> Result<Option<String>, Error> {
-        Ok(self.send(Call::Portrait, path)?.location)
+        Ok(self.send(Call::Portrait, path, None)?.location)
     }
 
     /// Stores what the address of an image holds in `into`: the signed
@@ -201,7 +206,7 @@ impl<'a> Transport<'a> {
                     "garimpo: o armazenamento de imagens respondeu {status}; pausa de {} s",
                     pause.as_secs()
                 );
-                Turn::take(self.config)?.hold(answered_ms, pause)?;
+                Turn::take(self.config, None)?.hold(answered_ms, pause)?;
             }
             return Err(Error::ImageStorage { status, pause });
         }
@@ -215,7 +220,12 @@ impl<'a> Transport<'a> {
     /// and the window budget, and repeats after the pause when the server
     /// answers 429 (a refusal before processing, so repeating a POST duplicates
     /// nothing). A 403 is a block on the first answer, with no retry.
-    fn send(&self, call: Call, path: &str) -> Result<Response, Error> {
+    fn send(
+        &self,
+        call: Call,
+        path: &str,
+        failures: Option<&Receiver<Error>>,
+    ) -> Result<Response, Error> {
         let method = call.method();
         for attempt in 0..ATTEMPTS {
             // Only a 429 leads to another attempt. When that attempt cannot be
@@ -229,7 +239,7 @@ impl<'a> Transport<'a> {
             // let go while the request waits, so a pause recorded meanwhile,
             // as by the image storage, still holds the request.
             let (mut turn, way) = loop {
-                let turn = Turn::take(self.config)?;
+                let turn = Turn::take(self.config, failures)?;
                 let way = match call {
                     Call::SiteGet if bridge::is_open(&self.config.dir) => Way::Tab,
                     Call::Get
@@ -268,8 +278,19 @@ impl<'a> Transport<'a> {
                     );
                 }
                 drop(turn);
-                thread::sleep(wait);
+                if let Some(failures) = failures {
+                    if let Ok(error) = failures.recv_timeout(wait) {
+                        return Err(error);
+                    }
+                } else {
+                    thread::sleep(wait);
+                }
             };
+            if let Some(failures) = failures
+                && let Ok(error) = failures.try_recv()
+            {
+                return Err(error);
+            }
             let started = Instant::now();
             let exchanged = match way {
                 Way::Direct(token) => self.direct(call, token, path),

@@ -322,8 +322,11 @@ pub(crate) fn keep(
 struct Queue {
     /// The position, among the wanted images, of the next one to take.
     next: usize,
-    /// Set once a request fails: no worker asks for anything after that.
-    stopped: bool,
+    /// The error that ended the requester's turn and closed the queue.
+    failure: Option<Error>,
+    /// Transfer and manifest failures reach the requester even while it
+    /// holds the queue and waits for the account.
+    failures: mpsc::Receiver<Error>,
 }
 
 /// Downloads the full images of a film into the folder, several transfers at
@@ -348,12 +351,17 @@ fn download(
             None => wanted.push(number),
         }
     }
+    let (failed, failures) = mpsc::sync_channel(1);
     let queue = Mutex::new(Queue {
         next: 0,
-        stopped: false,
+        failure: None,
+        failures,
     });
-    let stop = || queue.lock().expect("download queue lock poisoned").stopped = true;
-    let failure = thread::scope(|scope| {
+    let stop = |error| {
+        // The first failure is enough to stop the download.
+        let _ = failed.try_send(error);
+    };
+    thread::scope(|scope| {
         let (results, inbox) = mpsc::sync_channel(workers);
         for _ in 0..workers.min(wanted.len()) {
             let (results, transport, wanted, queue, stop) =
@@ -366,13 +374,11 @@ fn download(
                 // waits. After the last try, the download stops at the pause.
                 let mut again = None;
                 loop {
-                    // The lock is the line for the account's turn: it is
-                    // held while the image is asked of FamilySearch, so the
-                    // requests go one at a time and none follows a failure.
-                    // The transfer comes after it, beside the others.
+                    // Ask in film order. Only this worker listens for failures
+                    // until it has a response or closes the queue.
                     let (number, times, file, asked) = {
                         let mut queue = queue.lock().expect("download queue lock poisoned");
-                        if queue.stopped {
+                        if queue.failure.is_some() {
                             break;
                         }
                         let (number, times) = match again.take() {
@@ -387,27 +393,38 @@ fn download(
                         };
                         let file = folder.join(file_name(film, number));
                         let route = format!("/{}/dist.jpg", node(film, number));
-                        let asked = transport.ask_image(&route, &part_path(&file));
-                        // Only the refusal of this one image lets the rest go on.
-                        queue.stopped =
-                            matches!(&asked, Err(error) if !matches!(error, Error::Restricted { .. }));
+                        let part = part_path(&file);
+                        let asked = match transport.ask_image(&route, &part, Some(&queue.failures))
+                        {
+                            asked @ (Ok(_) | Err(Error::Restricted { .. })) => asked,
+                            Err(error) => {
+                                // A response carrying the image itself may have left a partial file.
+                                let _ = fs::remove_file(part);
+                                queue.failure = Some(error);
+                                break;
+                            }
+                        };
                         (number, times + 1, file, asked)
                     };
                     let fetched = match keep(transport, asked, &file) {
+                        Ok(fetched) => fetched,
                         Err(Error::ImageStorage { pause: Some(_), .. }) if times < ATTEMPTS => {
                             again = Some((number, times));
                             continue;
                         }
                         Err(Error::ImageStorage {
                             pause: Some(pause), ..
-                        }) => Err(Error::Paused {
-                            seconds: pause.as_secs(),
-                        }),
-                        fetched => fetched,
+                        }) => {
+                            stop(Error::Paused {
+                                seconds: pause.as_secs(),
+                            });
+                            break;
+                        }
+                        Err(error) => {
+                            stop(error);
+                            break;
+                        }
                     };
-                    if fetched.is_err() {
-                        stop();
-                    }
                     // The receiver only goes away once every worker is done.
                     if results.send((number, fetched)).is_err() {
                         break;
@@ -416,36 +433,33 @@ fn download(
             });
         }
         drop(results);
-        let mut failure = None;
         // This thread alone writes the manifest.
         for (number, fetched) in inbox {
-            let recorded = fetched.and_then(|fetched| {
-                let id = node(film, number);
-                manifest.record(match fetched {
-                    Fetched::Image(image) => {
-                        tally.new += 1;
-                        Line::Downloaded {
-                            group: group.clone(),
-                            number,
-                            id,
-                            file: file_name(film, number),
-                            sha256: image.sha256,
-                            bytes: image.bytes,
-                            width: image.width,
-                            height: image.height,
-                        }
+            let id = node(film, number);
+            let recorded = manifest.record(match fetched {
+                Fetched::Image(image) => {
+                    tally.new += 1;
+                    Line::Downloaded {
+                        group: group.clone(),
+                        number,
+                        id,
+                        file: file_name(film, number),
+                        sha256: image.sha256,
+                        bytes: image.bytes,
+                        width: image.width,
+                        height: image.height,
                     }
-                    Fetched::Pending(reason) => {
-                        tally.pending += 1;
-                        eprintln!("garimpo: imagem {number} pendente de acesso: {reason}");
-                        Line::Pending {
-                            group: group.clone(),
-                            number,
-                            id,
-                            reason,
-                        }
+                }
+                Fetched::Pending(reason) => {
+                    tally.pending += 1;
+                    eprintln!("garimpo: imagem {number} pendente de acesso: {reason}");
+                    Line::Pending {
+                        group: group.clone(),
+                        number,
+                        id,
+                        reason,
                     }
-                })
+                }
             });
             match recorded {
                 Ok(()) if tally.new > 0 && tally.new % PROGRESS_EVERY == 0 => {
@@ -456,16 +470,13 @@ fn download(
                     );
                 }
                 Ok(()) => {}
-                Err(error) => {
-                    stop();
-                    failure.get_or_insert(error);
-                }
+                Err(error) => stop(error),
             }
         }
-        failure
     });
     manifest.compact()?;
-    if let Some(failure) = failure {
+    let queue = queue.into_inner().expect("download queue lock poisoned");
+    if let Some(failure) = queue.failure.or_else(|| queue.failures.try_recv().ok()) {
         eprintln!(
             "garimpo: parou com {} imagens baixadas nesta rodada; repita o mesmo comando para \
              retomar",
@@ -493,7 +504,7 @@ fn thumbnails(config: &Config, film: &Film, range: &RangeArgs, folder: &Path) ->
             continue;
         }
         let route = format!("/{}/thumb_p200.jpg", node(film, number));
-        let asked = transport.ask_image(&route, &part_path(&file));
+        let asked = transport.ask_image(&route, &part_path(&file), None);
         match keep(&transport, asked, &file)? {
             Fetched::Image(_) => tally.new += 1,
             Fetched::Pending(reason) => {
