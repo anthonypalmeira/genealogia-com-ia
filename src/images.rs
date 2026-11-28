@@ -24,7 +24,7 @@ use crate::{
     cli::{Config, Film, ImagesCommand, RangeArgs},
     error::Error,
     familysearch::field,
-    transport::Transport,
+    transport::{ATTEMPTS, Transport},
 };
 
 /// How many downloads go by between two lines of progress.
@@ -359,27 +359,46 @@ fn download(
             let (results, transport, wanted, queue, stop) =
                 (results.clone(), &transport, &wanted, &queue, &stop);
             scope.spawn(move || {
+                // The image to ask for again, and how many times it was
+                // asked: its storage asked for a pause, which the regulator
+                // holds, so asking again waits for the pause first, or stops
+                // the download when the pause is longer than the command waits.
+                let mut again = None;
                 loop {
                     // The lock is the line for the account's turn: it is
                     // held while the image is asked of FamilySearch, so the
                     // requests go one at a time and none follows a failure.
                     // The transfer comes after it, beside the others.
-                    let (number, file, asked) = {
+                    let (number, times, file, asked) = {
                         let mut queue = queue.lock().expect("download queue lock poisoned");
-                        let Some(&number) = wanted.get(queue.next).filter(|_| !queue.stopped)
-                        else {
+                        if queue.stopped {
                             break;
+                        }
+                        let (number, times) = match again.take() {
+                            Some(again) => again,
+                            None => {
+                                let Some(&number) = wanted.get(queue.next) else {
+                                    break;
+                                };
+                                queue.next += 1;
+                                (number, 0)
+                            }
                         };
-                        queue.next += 1;
                         let file = folder.join(file_name(film, number));
                         let route = format!("/{}/dist.jpg", node(film, number));
                         let asked = transport.ask_image(&route, &part_path(&file));
                         // Only the refusal of this one image lets the rest go on.
                         queue.stopped =
                             matches!(&asked, Err(error) if !matches!(error, Error::Restricted { .. }));
-                        (number, file, asked)
+                        (number, times + 1, file, asked)
                     };
                     let fetched = keep(transport, asked, &file);
+                    if times < ATTEMPTS
+                        && matches!(fetched, Err(Error::ImageStorage { pause: Some(_), .. }))
+                    {
+                        again = Some((number, times));
+                        continue;
+                    }
                     if fetched.is_err() {
                         stop();
                     }
