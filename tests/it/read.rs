@@ -166,6 +166,59 @@ fn sources_and_notes_print_one_per_line() {
 }
 
 #[test]
+fn with_one_request_left_sources_and_notes_still_print_with_unknown_authorship() {
+    let fs = FakeServer::start(|request| {
+        if request.path.ends_with("/sources") {
+            Reply::recorded("sources.json")
+        } else if request.path.ends_with("/notes") {
+            Reply::recorded("notes.json")
+        } else {
+            Reply::recorded("current-user.json")
+        }
+    });
+    let env = TestEnv::new(&fs);
+
+    for (command, lines) in [
+        (
+            "fontes",
+            "SINT-F01\tBatismo de Joaquim, 1820\t\
+             https://exemplo.invalid/acervo/batismos/livro-3/folha-12\tSINT-TRE\t\
+             2018-12-01T15:11:07.759Z\talteracao\tdesconhecido\n",
+        ),
+        (
+            "notas",
+            "Hipótese sobre os avós\tOs avós paternos podem estar no inventário de 1850. \
+             Próximo passo: ler o título de herdeiros.\tSINT-TRE\t1970-01-01T00:00:00Z\tcriacao\t\
+             desconhecido\n\
+             Inventário\tConferir os herdeiros.\tSINT-AGT\t1970-01-02T00:00:00Z\talteracao\t\
+             desconhecido\n",
+        ),
+    ] {
+        // A new session, whose cap leaves exactly one request.
+        env.deliver_session();
+        let printed = env.run(&["fs", command, "SINT-001", "--teto-sessao", "1"]);
+
+        assert_eq!(printed.code, 0, "{command}: {}", printed.stderr);
+        assert_eq!(printed.stdout, lines, "{command}");
+        assert!(
+            printed.stderr.contains("teto"),
+            "{command}: {}",
+            printed.stderr
+        );
+    }
+    // Only the data was asked for: the current user did not fit the cap.
+    let requests = fs.requests();
+    let routes: Vec<_> = requests.iter().map(Request::route).collect();
+    assert_eq!(
+        routes,
+        [
+            ("GET", "/platform/tree/persons/SINT-001/sources"),
+            ("GET", "/platform/tree/persons/SINT-001/notes"),
+        ]
+    );
+}
+
+#[test]
 fn source_json_preserves_the_description_and_leaves_unidentified_authorship_unknown() {
     let fs = FakeServer::start(|request| {
         if request.is("GET", "/platform/users/current") {

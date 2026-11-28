@@ -213,7 +213,7 @@ pub fn run(config: &Config, command: &FsCommand) -> Result<(), Error> {
             if tree.source_descriptions.is_empty() {
                 return Ok(());
             }
-            let user = CurrentUser::fetch(&transport)?;
+            let user = tree_user(&transport)?;
             let mut attachments = HashMap::new();
             for person in tree
                 .persons
@@ -251,7 +251,7 @@ pub fn run(config: &Config, command: &FsCommand) -> Result<(), Error> {
                     .as_ref()
                     .and_then(|id| attachments.get(&id.to_string()));
                 for attribution in links.map_or(&[None][..], Vec::as_slice) {
-                    print_attributed(config, &line, &source, *attribution, &user)?;
+                    print_attributed(config, &line, &source, *attribution, user.as_deref())?;
                 }
             }
         }
@@ -260,10 +260,16 @@ pub fn run(config: &Config, command: &FsCommand) -> Result<(), Error> {
             if notes.peek().is_none() {
                 return Ok(());
             }
-            let user = CurrentUser::fetch(&transport)?;
+            let user = tree_user(&transport)?;
             for note in notes {
                 let line = [field(note.subject.as_ref()), field(Some(&note.text))].join("\t");
-                print_attributed(config, &line, &note, note.attribution.as_ref(), &user)?;
+                print_attributed(
+                    config,
+                    &line,
+                    &note,
+                    note.attribution.as_ref(),
+                    user.as_deref(),
+                )?;
             }
         }
         FsCommand::Ancestry {
@@ -409,12 +415,27 @@ fn resource_id<'a>(uri: &'a str, collection: &str) -> Option<&'a str> {
     (!id.is_empty() && !id.contains('/')).then_some(id)
 }
 
+/// The tree user of the session, asked after the notes or sources, to tell
+/// the user's own from the others'. When the session cap leaves no request
+/// for it, it is unknown, so what the request already spent brought still
+/// prints.
+fn tree_user(transport: &Transport) -> Result<Option<String>, Error> {
+    match CurrentUser::fetch(transport) {
+        Ok(user) => Ok(user.tree_user_id),
+        Err(error @ Error::SessionCap { .. }) => {
+            eprintln!("garimpo: {error}; a autoria sai como `desconhecido`");
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn print_attributed(
     config: &Config,
     line: &str,
     item: &impl Serialize,
     attribution: Option<&Attribution>,
-    user: &CurrentUser,
+    user: Option<&str>,
 ) -> Result<(), Error> {
     let (agent, date, event) = match attribution {
         Some(a) if a.creator.is_some() => (a.creator.as_ref(), a.created.as_ref(), "criacao"),
@@ -428,10 +449,7 @@ fn print_attributed(
     let agent = uri
         .as_deref()
         .and_then(|uri| resource_id(uri, "/platform/users/agents/"));
-    let authorship = match (
-        agent,
-        user.tree_user_id.as_deref().filter(|id| !id.is_empty()),
-    ) {
+    let authorship = match (agent, user.filter(|id| !id.is_empty())) {
         (Some(author), Some(current)) if author == current => "proprio",
         (Some(_), Some(_)) => "outro",
         _ => "desconhecido",
