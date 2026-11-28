@@ -329,9 +329,14 @@ fn a_stale_or_missing_session_in_the_tab_keeps_the_held_one() {
 
         assert_eq!(delivered.code, code, "{cookie:?}: {}", delivered.stderr);
         assert_eq!(checked.code, 0, "{cookie:?}: {}", checked.stderr);
-        // Of where a redirect points, at most the host is shown.
+        // Nothing of where a redirect points is shown.
         let shown = format!("{}{}", delivered.stdout, delivered.stderr);
-        for detail in ["/entrar", "SINT-CONTA-01", "retorno", "sintetica-123"] {
+        for detail in [
+            "login.exemplo.invalid",
+            "/entrar",
+            "SINT-CONTA-01",
+            "sintetica-123",
+        ] {
             assert!(!shown.contains(detail), "{cookie:?}: {shown}");
         }
     }

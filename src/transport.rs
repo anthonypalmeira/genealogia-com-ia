@@ -13,7 +13,7 @@ use std::{
 
 use anyhow::{Context, anyhow};
 use serde_json::Value;
-use ureq::{Agent, config::Config as HttpConfig, http::Uri};
+use ureq::{Agent, config::Config as HttpConfig};
 
 use crate::{
     bridge,
@@ -37,9 +37,6 @@ const ATTEMPTS: u32 = 3;
 enum Call<'a> {
     /// A GET to the official API.
     Get,
-    /// A GET to the official API that checks the session, whose redirect
-    /// sends it to the login.
-    Session,
     /// A POST to the official API.
     Post(&'a Value),
     /// A GET to the official API for the portrait of a person, answered with
@@ -57,12 +54,9 @@ enum Call<'a> {
 impl Call<'_> {
     fn method(self) -> &'static str {
         match self {
-            Self::Get
-            | Self::Session
-            | Self::Portrait
-            | Self::SiteGet
-            | Self::StorageGet
-            | Self::Download(_) => "GET",
+            Self::Get | Self::Portrait | Self::SiteGet | Self::StorageGet | Self::Download(_) => {
+                "GET"
+            }
             Self::Post(_) => "POST",
         }
     }
@@ -145,13 +139,6 @@ impl<'a> Transport<'a> {
         self.send(Call::Get, path)
     }
 
-    /// A GET to a route that checks the session, such as the current user. A
-    /// redirect there is the login asked for, and where it points, which may
-    /// carry details of the account, is shown only by its host.
-    pub(crate) fn get_session(&self, path: &str) -> Result<Response, Error> {
-        self.send(Call::Session, path)
-    }
-
     pub(crate) fn post(&self, path: &str, body: &Value) -> Result<Response, Error> {
         self.send(Call::Post(body), path)
     }
@@ -223,7 +210,6 @@ impl<'a> Transport<'a> {
             let way = match call {
                 Call::SiteGet if bridge::is_open(&self.config.dir) => Way::Tab,
                 Call::Get
-                | Call::Session
                 | Call::Post(_)
                 | Call::Portrait
                 | Call::SiteGet
@@ -343,9 +329,10 @@ impl<'a> Transport<'a> {
                             // Only what a GET read is used; a POST is told by
                             // its status and `Location`.
                             Call::Post(_) | Call::Portrait => String::new(),
-                            Call::Get | Call::Session | Call::SiteGet | Call::StorageGet => body
-                                .read_to_string()
-                                .map_err(|error| unread(&error.to_string()))?,
+                            Call::Get | Call::SiteGet | Call::StorageGet => {
+                                body.read_to_string()
+                                    .map_err(|error| unread(&error.to_string()))?
+                            }
                             // A thumbnail comes in the answer itself.
                             Call::Download(into) => {
                                 File::create(into)
@@ -369,11 +356,7 @@ impl<'a> Transport<'a> {
                     let followed = match call {
                         Call::Download(_) => true,
                         Call::Portrait => status == 307,
-                        Call::Get
-                        | Call::Session
-                        | Call::Post(_)
-                        | Call::SiteGet
-                        | Call::StorageGet => false,
+                        Call::Get | Call::Post(_) | Call::SiteGet | Call::StorageGet => false,
                     };
                     if followed && location.is_some() {
                         return Ok(Response {
@@ -383,12 +366,12 @@ impl<'a> Transport<'a> {
                     }
                     let to = location.as_deref().unwrap_or("outro endereço");
                     return match call {
-                        Call::Session => Err(Error::SessionRedirected {
-                            status,
-                            host: location
-                                .as_deref()
-                                .and_then(|to| to.parse::<Uri>().ok()?.host().map(str::to_owned)),
-                        }),
+                        // The route of the current user checks the session:
+                        // a redirect there is the login asked for. Where it
+                        // points may carry details of the account.
+                        Call::Get if path == session::CURRENT_USER => {
+                            Err(Error::SessionRedirected { status })
+                        }
                         // A merged person answers with one.
                         Call::Get | Call::Post(_) | Call::Portrait => Err(Error::Input(format!(
                             "{path} mudou para {to} ({status}); a pessoa pode ter sido \
@@ -484,9 +467,7 @@ impl<'a> Transport<'a> {
     /// Makes the request from this process, with the held session.
     fn direct(&self, call: Call, token: &Token, path: &str) -> Result<Exchange, Error> {
         let (base, accept) = match call {
-            Call::Get | Call::Session | Call::Post(_) | Call::Portrait => {
-                (&self.config.fs_api, MEDIA_TYPE)
-            }
+            Call::Get | Call::Post(_) | Call::Portrait => (&self.config.fs_api, MEDIA_TYPE),
             Call::SiteGet => (&self.config.fs_site, SITE_MEDIA_TYPE),
             Call::StorageGet => (&self.config.fs_images, SITE_MEDIA_TYPE),
             Call::Download(_) => (&self.config.fs_images, "image/*"),
@@ -494,17 +475,13 @@ impl<'a> Transport<'a> {
         let url = format!("{base}{path}");
         let authorization = format!("Bearer {}", token.as_str());
         let sent = match call {
-            Call::Get
-            | Call::Session
-            | Call::Portrait
-            | Call::SiteGet
-            | Call::StorageGet
-            | Call::Download(_) => self
-                .agent
-                .get(&url)
-                .header("Authorization", &authorization)
-                .header("Accept", accept)
-                .call(),
+            Call::Get | Call::Portrait | Call::SiteGet | Call::StorageGet | Call::Download(_) => {
+                self.agent
+                    .get(&url)
+                    .header("Authorization", &authorization)
+                    .header("Accept", accept)
+                    .call()
+            }
             Call::Post(body) => self
                 .agent
                 .post(&url)

@@ -34,14 +34,9 @@ pub enum Error {
     #[error("login necessário: a sessão do FamilySearch expirou")]
     SessionExpired,
     /// FamilySearch answered the session check with a redirect, as to its
-    /// login. Of where it points, only the host is kept: the rest may carry
-    /// details of the account.
-    #[error(
-        "login necessário: o FamilySearch respondeu {status} à conferência da sessão, \
-         redirecionando para {}",
-        host.as_deref().unwrap_or("outro endereço")
-    )]
-    SessionRedirected { status: u16, host: Option<String> },
+    /// login. Where it points is not kept: it may carry details of the account.
+    #[error("login necessário: o FamilySearch redirecionou a conferência da sessão ({status})")]
+    SessionRedirected { status: u16 },
     /// The service blocked the request: 403, or 429 even after the pauses.
     #[error("bloqueio: o {service} respondeu {status} em {path}")]
     Blocked {

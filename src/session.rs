@@ -70,6 +70,9 @@ pub(crate) fn random_string() -> Result<String, Error> {
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
+/// The route of the current user, which also checks the session.
+pub(crate) const CURRENT_USER: &str = "/platform/users/current";
+
 /// The tree contributor and person identifiers from the current user profile.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,7 +87,7 @@ impl CurrentUser {
         struct Users {
             users: [CurrentUser; 1],
         }
-        let reply = transport.get_session("/platform/users/current")?;
+        let reply = transport.get(CURRENT_USER)?;
         let Users { users: [user] } = serde_json::from_str(&reply.body)
             .map_err(|_| anyhow!("a resposta do FamilySearch não identifica o usuário atual"))?;
         Ok(user)
